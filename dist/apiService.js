@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
     function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
     return new (P || (P = Promise))(function (resolve, reject) {
@@ -17,14 +50,65 @@ exports.getLoginTokenAndUserId = getLoginTokenAndUserId;
 exports.getAppToken = getAppToken;
 exports.sendData = sendData;
 const axios_1 = __importDefault(require("axios"));
+const crypto = __importStar(require("crypto"));
 const utils_1 = require("./utils");
 // 重试配置
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 1000; // 初始延迟时间（毫秒）
 const RETRY_MULTIPLIER = 1.5; // 延迟时间乘数
+// 2025 年底之后 Zepp / 小米运动健康迁移后的登录接口。
+// 帐号密码表单需要按固定 key/iv 做 AES-128-CBC 加密，响应用 303 跳转里的 access 参数作为 code。
+const ZEPP_LOGIN_URL = 'https://api-user.zepp.com/v2/registrations/tokens';
+const ZEPP_AES_KEY = Buffer.from('xeNtBVqzDc6tuNTh');
+const ZEPP_AES_IV = Buffer.from('MAAAYAAAAAAAAABg');
+function parseLoginCodeFromLocation(location) {
+    try {
+        const url = new URL(location);
+        return url.searchParams.get('access') || url.searchParams.get('error_description');
+    }
+    catch (_a) {
+        const match = location.match(/[?&]access=([^&]+)/);
+        return match ? decodeURIComponent(match[1]) : null;
+    }
+}
+function getZeppLoginCode(account, password) {
+    return __awaiter(this, void 0, void 0, function* () {
+        var _a;
+        const form = new URLSearchParams({
+            emailOrPhone: account,
+            password: password,
+            state: 'REDIRECTION',
+            client_id: 'HuaMi',
+            country_code: 'CN',
+            token: 'access',
+            redirect_uri: 'https://s3-us-west-2.amazonaws.com/hm-registration/successsignin.html'
+        });
+        const cipher = crypto.createCipheriv('aes-128-cbc', ZEPP_AES_KEY, ZEPP_AES_IV);
+        const encrypted = Buffer.concat([cipher.update(form.toString(), 'utf8'), cipher.final()]);
+        const response = yield axios_1.default.post(ZEPP_LOGIN_URL, encrypted, {
+            headers: {
+                'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'user-agent': 'MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)',
+                'app_name': 'com.xiaomi.hm.health',
+                'appname': 'com.xiaomi.hm.health',
+                'appplatform': 'android_phone',
+                'x-hm-ekv': '1',
+                'hm-privacy-ceip': 'false'
+            },
+            maxRedirects: 0,
+            validateStatus: status => status >= 200 && status < 400
+        });
+        const location = String(response.headers.location || response.headers.Location || '');
+        const code = location ? parseLoginCodeFromLocation(location) : null;
+        if (code)
+            return code;
+        const error = (_a = location.match(/[?&]error=([^&]+)/)) === null || _a === void 0 ? void 0 : _a[1];
+        throw new Error(`Zepp 登录未返回 access${error ? ` (error=${error})` : ''}`);
+    });
+}
 /**
  * 通用重试函数 - 为任何异步操作添加重试逻辑
- * @param {Function} asyncFn - 异步函数
+ * @param {Function} asyncFn - 函数
  * @param {any[]} args - 函数参数
  * @param {string} operationName - 操作名称（用于日志）
  * @param {number} maxRetries - 最大重试次数
@@ -69,7 +153,7 @@ function withRetry(asyncFn_1) {
 }
 /**
  * 执行Axios请求
- * @param {AxiosRequestConfig} config - Axios配置
+ * @param {AxiosRequestConfig} config - 请求配置
  * @returns {Promise<T>} 请求响应数据
  */
 function executeRequest(config) {
@@ -93,6 +177,14 @@ function getCode(phoneNumber, password) {
                 const isPhone = PHONE_PATTERN.test(phoneNumber);
                 const processedPhone = isPhone ? `+86${phoneNumber}` : phoneNumber;
                 const thirdName = isPhone ? 'huami_phone' : 'huami';
+                // 先走新版 Zepp 接口。
+                try {
+                    const code = yield getZeppLoginCode(processedPhone, password);
+                    return { code, thirdName };
+                }
+                catch (error) {
+                    console.error(`新版 Zepp 登录接口失败，尝试旧接口: ${error.message}`);
+                }
                 const url = `https://api-user.huami.com/registrations/${processedPhone}/tokens`;
                 const headers = {
                     'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
