@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '00 6,8 * * *'  # UTC时间6:00和8:00运行，对应北京时间14:00和16:00，远离0点，避免调度延迟跨天(但是存在严重的延迟)
   workflow_dispatch:     # 允许手动触发，不再需要输入参数
+  push:
+    paths:
+      - '.github/workflows/xmsport.yml'
 
 jobs:
   xmSport:
