@@ -63,8 +63,13 @@ import { sendNotification, getNotifyTitle } from './notify';
     
     // 执行API请求序列
     console.log('🔄 开始API请求序列...');
-    const phoneNumber = process.env.PHONE_NUMBER!;
-    const password = process.env.PASSWORD!;
+    // 兼容 Secrets 里常见的粘贴格式：+86 前缀、空格、短横线、PASSWORD= 前缀、首尾空白。
+    const rawPhone = (process.env.PHONE_NUMBER || '').replace(/[\s-]/g, '');
+    const phoneNumber = rawPhone.startsWith('+86')
+      ? rawPhone.slice(3)
+      : (rawPhone.length === 13 && rawPhone.startsWith('86') ? rawPhone.slice(2) : rawPhone);
+    const rawPassword = (process.env.PASSWORD || '').trim();
+    const password = rawPassword.startsWith('PASSWORD=') ? rawPassword.slice(9) : rawPassword;
     
     // 1. 获取code
     console.log('🔄 第1步: 获取登录Code...');
@@ -162,4 +167,4 @@ import { sendNotification, getNotifyTitle } from './notify';
       }
     }
   }
-})();
+})(); 
