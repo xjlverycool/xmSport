@@ -1,4 +1,5 @@
 import axios from 'axios';
+import * as crypto from 'crypto';
 import { toQueryString } from './utils';
 import { NotificationResult } from './types';
 
@@ -9,6 +10,7 @@ const BARK_API = 'https://api.day.app';
 const TELEGRAM_API = 'https://api.telegram.org/bot';
 const DINGTALK_API = 'https://oapi.dingtalk.com/robot/send?access_token=';
 const WECOM_API = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=';
+const FEISHU_API = 'https://open.feishu.cn/open-apis/bot/v2/hook/';
 
 /**
  * 获取通知标题
@@ -80,6 +82,11 @@ function handleNotifyResult(platform: string, response: any): NotificationResult
       case 'PushPlus':
         success = statusCode === 200 && result.code === 200;
         message = result.msg || '未知错误';
+        break;
+      case 'Feishu':
+        // 新版飞书机器人返回 {code: 0, msg: 'success'}；旧版可能返回 StatusCode。
+        success = statusCode === 200 && (result.code === 0 || result.StatusCode === 0);
+        message = result.msg || result.StatusMessage || '未知错误';
         break;
       default:
         success = statusCode >= 200 && statusCode < 300;
@@ -320,6 +327,52 @@ async function sendPushPlus(title: string, content: string): Promise<Notificatio
 }
 
 /**
+ * 发送飞书自定义机器人通知
+ *
+ * 需要环境变量：
+ *   FEISHU_WEBHOOK 飞书群自定义机器人的 Webhook 完整地址
+ *   FEISHU_SECRET  可选，开启“签名校验”后填写
+ *   FEISHU_KEYWORD 可选，开启“自定义关键词”后填写，会自动放到消息开头
+ */
+async function sendFeishu(title: string, content: string): Promise<NotificationResult> {
+  try {
+    const webhook = process.env.FEISHU_WEBHOOK;
+    if (!webhook) {
+      return { success: false, message: 'Webhook未设置', platform: 'Feishu' };
+    }
+
+    const keyword = process.env.FEISHU_KEYWORD;
+    const prefix = keyword ? `【${keyword}】` : '';
+    const payload: any = {
+      msg_type: 'text',
+      content: {
+        text: `${prefix}${title}\n\n${content}`
+      }
+    };
+
+    // 飞书签名：timestamp + "\n" + secret 作为 HMAC-SHA256 的 key，对空字符串签名后 Base64。
+    const secret = process.env.FEISHU_SECRET;
+    if (secret) {
+      const timestamp = Math.floor(Date.now() / 1000).toString();
+      const stringToSign = `${timestamp}\n${secret}`;
+      const sign = crypto.createHmac('sha256', stringToSign).update('').digest('base64');
+      payload.timestamp = timestamp;
+      payload.sign = sign;
+    }
+
+    const url = webhook.startsWith('http') ? webhook : `${FEISHU_API}${webhook}`;
+    const response = await axios.post(url, payload, {
+      headers: { 'Content-Type': 'application/json' }
+    });
+
+    return handleNotifyResult('Feishu', response);
+  } catch (error: any) {
+    console.error(`❌ 发送飞书通知时出错: ${error.message}`);
+    return { success: false, message: error.message, platform: 'Feishu' };
+  }
+}
+
+/**
  * 发送通知到所有配置的平台
  * @param {string} title - 通知标题
  * @param {string} content - 通知内容
@@ -346,6 +399,9 @@ export async function sendNotification(title: string, content: string, platform?
     
     // 发送到PushPlus
     await sendPushPlus(title, content);
+
+    // 发送到飞书
+    await sendFeishu(title, content);
     
   } catch (error: any) {
     console.error(`❌ 发送通知时出错: ${error.message}`);
