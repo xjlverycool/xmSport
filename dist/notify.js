@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
     function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
     return new (P || (P = Promise))(function (resolve, reject) {
@@ -15,6 +48,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.getNotifyTitle = getNotifyTitle;
 exports.sendNotification = sendNotification;
 const axios_1 = __importDefault(require("axios"));
+const crypto = __importStar(require("crypto"));
 // 通知相关常量
 const SERVERCHAN_API = 'https://sctapi.ftqq.com';
 const PUSHPLUS_API = 'https://www.pushplus.plus/send';
@@ -22,6 +56,7 @@ const BARK_API = 'https://api.day.app';
 const TELEGRAM_API = 'https://api.telegram.org/bot';
 const DINGTALK_API = 'https://oapi.dingtalk.com/robot/send?access_token=';
 const WECOM_API = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=';
+const FEISHU_API = 'https://open.feishu.cn/open-apis/bot/v2/hook/';
 /**
  * 获取通知标题
  * @returns {string} 通知标题
@@ -86,6 +121,11 @@ function handleNotifyResult(platform, response) {
             case 'PushPlus':
                 success = statusCode === 200 && result.code === 200;
                 message = result.msg || '未知错误';
+                break;
+            case 'Feishu':
+                // 新版飞书机器人返回 {code: 0, msg: 'success'}；旧版可能返回 StatusCode。
+                success = statusCode === 200 && (result.code === 0 || result.StatusCode === 0);
+                message = result.msg || result.StatusMessage || '未知错误';
                 break;
             default:
                 success = statusCode >= 200 && statusCode < 300;
@@ -313,6 +353,50 @@ function sendPushPlus(title, content) {
     });
 }
 /**
+ * 发送飞书自定义机器人通知
+ *
+ * 需要环境变量：
+ *   FEISHU_WEBHOOK 飞书群自定义机器人的 Webhook 完整地址
+ *   FEISHU_SECRET  可选，开启“签名校验”后填写
+ *   FEISHU_KEYWORD 可选，开启“自定义关键词”后填写，会自动放到消息开头
+ */
+function sendFeishu(title, content) {
+    return __awaiter(this, void 0, void 0, function* () {
+        try {
+            const webhook = process.env.FEISHU_WEBHOOK;
+            if (!webhook) {
+                return { success: false, message: 'Webhook未设置', platform: 'Feishu' };
+            }
+            const keyword = process.env.FEISHU_KEYWORD;
+            const prefix = keyword ? `【${keyword}】` : '';
+            const payload = {
+                msg_type: 'text',
+                content: {
+                    text: `${prefix}${title}\n\n${content}`
+                }
+            };
+            // 飞书签名：timestamp + "\n" + secret 作为 HMAC-SHA256 的 key，对空字符串签名后 Base64。
+            const secret = process.env.FEISHU_SECRET;
+            if (secret) {
+                const timestamp = Math.floor(Date.now() / 1000).toString();
+                const stringToSign = `${timestamp}\n${secret}`;
+                const sign = crypto.createHmac('sha256', stringToSign).update('').digest('base64');
+                payload.timestamp = timestamp;
+                payload.sign = sign;
+            }
+            const url = webhook.startsWith('http') ? webhook : `${FEISHU_API}${webhook}`;
+            const response = yield axios_1.default.post(url, payload, {
+                headers: { 'Content-Type': 'application/json' }
+            });
+            return handleNotifyResult('Feishu', response);
+        }
+        catch (error) {
+            console.error(`❌ 发送飞书通知时出错: ${error.message}`);
+            return { success: false, message: error.message, platform: 'Feishu' };
+        }
+    });
+}
+/**
  * 发送通知到所有配置的平台
  * @param {string} title - 通知标题
  * @param {string} content - 通知内容
@@ -334,6 +418,8 @@ function sendNotification(title, content, platform) {
             yield sendWecom(title, content);
             // 发送到PushPlus
             yield sendPushPlus(title, content);
+            // 发送到飞书
+            yield sendFeishu(title, content);
         }
         catch (error) {
             console.error(`❌ 发送通知时出错: ${error.message}`);
