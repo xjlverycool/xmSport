@@ -161,28 +161,26 @@ const notify_1 = require("./notify");
         const executionTime = (endTime - startTime) / 1000;
         console.log(`⏱️ 总执行时间: ${executionTime.toFixed(2)}秒`);
         console.log('==========================================');
-        if (enableNotify && status === 'failure') {
+        if (enableNotify) {
             // 构建通知内容
             const title = (0, notify_1.getNotifyTitle)();
             // 不再重复添加标题到内容中
             let content = `${resultMessage}\n⏱️ 总执行时间: ${executionTime.toFixed(2)}秒`;
-            // 发送失败通知时，添加手机号信息以及密码，因为此处没有打印输出，可以使用明文密码，但是手机号还是脱敏处理
-            const phoneNumber = process.env.PHONE_NUMBER;
-            content += `\n📱 手机号: ${phoneNumber.substring(0, 3)}xxxx${phoneNumber.substring(7)}`;
-            content += `\n🔑 密码: ${process.env.PASSWORD}`;
+            // 手机号脱敏后展示；密码不再放进通知里，避免凭据被转发到聊天群。
+            const phoneNumber = process.env.PHONE_NUMBER || '';
+            if (phoneNumber.length >= 7) {
+                content += `\n📱 手机号: ${phoneNumber.substring(0, 3)}xxxx${phoneNumber.substring(7)}`;
+            }
             // 步数肯定是大于0的，直接添加到内容中
             content += `\n👟 步数: ${step}`;
             // 发送通知
             try {
-                console.log('🔔 正在发送失败通知...');
+                console.log(status === 'success' ? '🔔 正在发送成功通知...' : '🔔 正在发送失败通知...');
                 yield (0, notify_1.sendNotification)(title, content);
             }
             catch (notifyError) {
                 console.error(`📳 发送通知时出错: ${notifyError.message}`);
             }
-        }
-        else if (enableNotify) {
-            console.log('ℹ️ 执行成功，跳过发送通知');
         }
     }
 }))();
